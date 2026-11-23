@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "memory-kernel"
+version = "0.1.0"
+description = "Standalone MCP memory kernel for canonical corpus, episodes, and preferences"
+requires-python = ">=3.10,<3.13"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "httpx>=0.27",
+    "huggingface_hub>=0.24",
+    "mcp>=1.23.0,<2.0.0",
+    "milvus-lite==3.2.2",
+    "numpy",
+    "pydantic>=2",
+    "pydantic-ai-slim==2.53.0",
+    "pymilvus==3.0.2",
+    "PyYAML>=6.0",
+    "uvicorn>=0.27",
+]
+
+[project.optional-dependencies]
+embedding = [
+    "pillow>=10",
+    "sentence-transformers>=5.2",
+]
+session-memory = ["mem0ai>=0.1.100,<2"]
+
+[project.scripts]
+memory-mcp-server = "memory_kernel.mcp_server:main"
+memory-embedding-server = "memory_kernel.embedding.server:main"
+memory-session-memory = "memory_kernel.session_memory.service:main"
+memory-milvus-lite = "memory_kernel.milvus_lite_service:main"
+
+[dependency-groups]
+dev = [
+    "jsonschema>=4.18",
+    "pytest>=8",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["memory_kernel*"]
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib"]
+filterwarnings = ["ignore"]
+pythonpath = ["."]
+timeout = 60
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+isort = { known-first-party = ["memory_kernel"] }
+select = ["C", "E", "F", "I", "W", "CPY001", "RUF013", "UP006"]
+ignore = ["C901", "E501", "E741"]
