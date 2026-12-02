@@ -29,10 +29,8 @@ if not marker.exists():
 subprocess.run(["git", "init", "-q", str(root)], check=True)
 subprocess.run(["git", "-C", str(root), "add", "task-family", "global"], check=True)
 if subprocess.run(
-    ["git", "-C", str(root), "status", "--porcelain"],
-    capture_output=True,
-    text=True,
-).stdout:
+    ["git", "-C", str(root), "diff", "--cached", "--quiet"]
+).returncode == 1:
     subprocess.run(
         [
             "git", "-C", str(root),
