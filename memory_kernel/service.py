@@ -21,10 +21,18 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pymilvus import MilvusClient
 
+from memory_kernel.dsh_session.milvus_sink import (
+    MilvusDshSessionSink,
+    dsh_session_collection_name,
+    rebuild_dsh_session_index,
+)
+from memory_kernel.dsh_session.model import DshSession
+from memory_kernel.dsh_session.search_tool import DshSessionSearchTool
+from memory_kernel.dsh_session.store import DshSessionStore
 from memory_kernel.embedding.client import EmbeddingClient
 from memory_kernel.episode.hook import record_episode as record_run_episode
 from memory_kernel.episode.milvus_sink import (
@@ -33,6 +41,7 @@ from memory_kernel.episode.milvus_sink import (
     rebuild_episode_index,
 )
 from memory_kernel.episode.model import Episode
+from memory_kernel.episode.outbox import append_episode_outbox
 from memory_kernel.episode.search_tool import EpisodeSearchTool
 from memory_kernel.episode.writer import EpisodeWriter
 from memory_kernel.memory.agfs_backend import AGFSBackend
@@ -67,8 +76,11 @@ class MemoryKernelConfig:
     run_id: str = "memory_mcp"
     agfs_endpoint: str | None = None
     read_only: bool = False
+    profile: Literal["full", "edge"] = "full"
 
     def __post_init__(self) -> None:
+        if self.profile not in {"full", "edge"}:
+            raise ValueError(f"invalid profile: {self.profile!r}")
         if (
             not self.memory_version
             or self.memory_version in {".", ".."}
@@ -77,6 +89,8 @@ class MemoryKernelConfig:
             or "\\" in self.memory_version
         ):
             raise ValueError(f"invalid memory_version: {self.memory_version!r}")
+        if self.profile == "edge" and "://" in self.resolved_milvus_uri:
+            raise ValueError("edge profile requires a local Milvus Lite file")
 
     @property
     def memory_root(self) -> Path:
@@ -98,6 +112,10 @@ class MemoryKernelConfig:
     @property
     def episodes_dir(self) -> Path:
         return self.memory_root / "_internal" / "agfs" / "episodes"
+
+    @property
+    def dsh_sessions_dir(self) -> Path:
+        return self.memory_root / "_internal" / "agfs" / "dsh-sessions"
 
 
 class StartupCheckError(RuntimeError):
@@ -224,6 +242,14 @@ class MemoryKernelService:
             milvus_client=milvus_client,
             episodes_dir=config.episodes_dir,
         )
+        self.dsh_session_store = DshSessionStore(config.memory_root)
+        self._dsh_search = DshSessionSearchTool(
+            robot=config.robot,
+            memory_version=config.memory_version,
+            embedding_client=embedding_client,
+            milvus_client=milvus_client,
+            store=self.dsh_session_store,
+        )
         self._preferences = PreferenceRecallTools(
             preference_client,
             user_id=config.operator_id,
@@ -314,6 +340,12 @@ class MemoryKernelService:
             max_results=max_results,
         )
 
+    def _edge_search_result(self, result: dict[str, Any]) -> dict[str, Any]:
+        if self.config.profile == "edge" and result.get("error"):
+            result["semantic_search_available"] = False
+            result["fallback"] = "memory_grep"
+        return result
+
     def search_episodes(self, **kwargs: Any) -> dict[str, Any]:
         try:
             self.milvus_client.load_collection(
@@ -321,7 +353,55 @@ class MemoryKernelService:
             )
         except Exception:
             pass
-        return self._payload(self._search.search_episodes(**kwargs))
+        return self._edge_search_result(
+            self._payload(self._search.search_episodes(**kwargs))
+        )
+
+    def record_dsh_session(self, session: dict[str, Any]) -> dict[str, Any]:
+        assert_episode_writable(self.config.memory_root, self.config.memory_version)
+        record = DshSession.model_validate(session)
+        if (
+            record.robot != self.config.robot
+            or record.memory_version != self.config.memory_version
+        ):
+            raise ValueError("DSH session robot or memory_version differs from server")
+        uri = self.dsh_session_store.write(record)
+        sink = MilvusDshSessionSink(
+            self.embedding_client,
+            client=self.milvus_client,
+        )
+        sink.upsert(record)
+        return {
+            "session_id": record.session_id,
+            "turn": record.turn,
+            "session_uri": uri,
+        }
+
+    def search_dsh_sessions(self, **kwargs: Any) -> dict[str, Any]:
+        try:
+            self.milvus_client.load_collection(
+                collection_name=dsh_session_collection_name(
+                    self.config.memory_version
+                )
+            )
+        except Exception:
+            pass
+        return self._edge_search_result(
+            self._payload(self._dsh_search.search_dsh_sessions(**kwargs))
+        )
+
+    def read_dsh_session(self, session_id: str, turn: int) -> dict[str, Any]:
+        session = self.dsh_session_store.read(
+            session_id=session_id,
+            turn=turn,
+            memory_version=self.config.memory_version,
+        )
+        if session.robot != self.config.robot:
+            raise PermissionError("DSH session belongs to another robot")
+        return {
+            "session_uri": session.session_uri,
+            "session": session.model_dump(mode="json"),
+        }
 
     def recall_preferences(self, topic: str, top_k: int = 5) -> dict[str, Any]:
         return self._payload(self._preferences.recall_preferences(topic, top_k))
@@ -336,6 +416,8 @@ class MemoryKernelService:
         result: dict[str, Any] = {
             "robot": self.config.robot,
             "memory_version": self.config.memory_version,
+            "profile": self.config.profile,
+            "embedding_configured": self.embedding_client is not None,
             "embedding_model": EMBEDDING_MODEL_ID,
             "collection": episode_collection_name(self.config.memory_version),
             "manifest_path": str(path),
@@ -353,6 +435,42 @@ class MemoryKernelService:
             )
         return result
 
+    def _index_episode(self, episode: Episode, uri: str) -> bool:
+        if self.embedding_client is None:
+            if self.config.profile == "edge":
+                return True
+            raise RuntimeError("embedding service is not configured")
+        sink = MilvusEpisodeSink(
+            self.embedding_client,
+            memory_root=self.config.memory_root,
+            milvus_uri=self.config.milvus_uri,
+        )
+        try:
+            sink.upsert(episode, uri)
+        except Exception:
+            if self.config.profile == "full":
+                raise
+            return True
+        finally:
+            sink.close()
+        return False
+
+    def _edge_episode_result(
+        self, episode: Episode, uri: str, *, embedding_pending: bool
+    ) -> dict[str, Any]:
+        outbox = append_episode_outbox(
+            self.config.memory_root,
+            episode,
+            uri,
+            embedding_pending=embedding_pending,
+        )
+        return {
+            "episode_id": episode.episode_id,
+            "episode_uri": uri,
+            "embedding_pending": embedding_pending,
+            "outbox_path": str(outbox),
+        }
+
     def record_episode(self, **kwargs: Any) -> dict[str, Any]:
         assert_episode_writable(self.config.memory_root, self.config.memory_version)
         episode_payload = kwargs.pop("episode", None)
@@ -364,31 +482,38 @@ class MemoryKernelService:
             ):
                 raise ValueError("episode robot or memory_version differs from server")
             uri = EpisodeWriter(self.episode_store).write(episode)
-            sink = MilvusEpisodeSink(
-                self.embedding_client,
-                memory_root=self.config.memory_root,
-                milvus_uri=self.config.milvus_uri,
-            )
-            try:
-                sink.upsert(episode, uri)
-            finally:
-                sink.close()
+            embedding_pending = self._index_episode(episode, uri)
+            if self.config.profile == "edge":
+                return self._edge_episode_result(
+                    episode, uri, embedding_pending=embedding_pending
+                )
             return {"episode_id": episode.episode_id, "episode_uri": uri}
         uri = record_run_episode(
             self.episode_store,
             robot=self.config.robot,
             memory_version=self.config.memory_version,
-            embedding_client=self.embedding_client,
+            embedding_client=(
+                None if self.config.profile == "edge" else self.embedding_client
+            ),
             milvus_uri=self.config.milvus_uri,
             **kwargs,
         )
         if uri is None:
             return {"error": "episode_recording_failed"}
+        if self.config.profile == "edge":
+            episode_path = self.config.episodes_dir / self.config.memory_version / uri.rsplit("/", 1)[-1]
+            episode = Episode.model_validate_json(episode_path.read_bytes())
+            embedding_pending = self._index_episode(episode, uri)
+            return self._edge_episode_result(
+                episode, uri, embedding_pending=embedding_pending
+            )
         return {"episode_uri": uri}
 
     def merge_memory(
         self, *, cell_tag: str, run_state_dir: str, solved: bool
     ) -> dict[str, Any]:
+        if self.config.profile == "edge":
+            raise RuntimeError("edge profile cannot execute merge_memory")
         return self.backend.merge_memory(
             cell_tag=cell_tag,
             run_state_dir=run_state_dir,
@@ -404,9 +529,17 @@ class MemoryKernelService:
             memory_root=self.config.memory_root,
             milvus_uri=self.config.milvus_uri,
         )
+        dsh_session_count = rebuild_dsh_session_index(
+            store=self.dsh_session_store,
+            memory_version=self.config.memory_version,
+            embedding_client=self.embedding_client,
+            memory_root=self.config.memory_root,
+            milvus_uri=self.config.milvus_uri,
+        )
         return {
             "memory_index": str(index) if index is not None else None,
             "episodes_rebuilt": episode_count,
+            "dsh_sessions_rebuilt": dsh_session_count,
         }
 
     def freeze_version(

@@ -31,6 +31,9 @@ from typing import Any
 from pymilvus import MilvusClient
 
 from memory_kernel import __version__
+from memory_kernel.dsh_session.milvus_sink import dsh_session_collection_name
+from memory_kernel.dsh_session.model import DshSession
+from memory_kernel.dsh_session.store import DshSessionStore
 from memory_kernel.episode.milvus_sink import episode_collection_name
 from memory_kernel.episode.model import Episode
 from memory_kernel.memory.freeze_state import freeze_mounts, read_freeze_config
@@ -223,7 +226,7 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _milvus_rows(
-    client: MilvusClient, collection: str, robot: str
+    client: MilvusClient, collection: str, robot: str, key_field: str = "episode_id"
 ) -> list[dict[str, Any]]:
     client.load_collection(collection_name=collection)
     iterator = client.query_iterator(
@@ -240,7 +243,7 @@ def _milvus_rows(
             rows.extend(batch)
     finally:
         iterator.close()
-    return sorted(rows, key=lambda row: row["episode_id"])
+    return sorted(rows, key=lambda row: row[key_field])
 
 
 def _row_digest(rows: list[dict[str, Any]]) -> str:
@@ -279,6 +282,26 @@ def _verify_episode_rows(rows: list[dict[str, Any]], episodes: list[Episode]) ->
     if actual != expected:
         raise ValueError(
             "Milvus rows differ from canonical episodes for this robot/version"
+        )
+
+
+def _verify_dsh_session_rows(
+    rows: list[dict[str, Any]], sessions: list[DshSession]
+) -> None:
+    fields = ("session_key", "session_id", "turn", "robot", "memory_ids", "session_uri")
+    expected = {
+        session.session_key: {field: getattr(session, field) for field in fields}
+        for session in sessions
+    }
+    actual = {
+        row["session_key"]: {
+            field: value for field, value in row.items() if field != "vector"
+        }
+        for row in rows
+    }
+    if actual != expected:
+        raise ValueError(
+            "Milvus rows differ from canonical DSH sessions for this robot/version"
         )
 
 
@@ -348,6 +371,12 @@ def freeze_memory_version(
             if frame.stem != content_hash:
                 raise ValueError(f"frame content does not match its address: {frame}")
             frames[frame.relative_to(root).as_posix()] = content_hash
+    dsh_sessions_root = root / "_internal" / "agfs" / "dsh-sessions" / version
+    dsh_session_store = DshSessionStore(root)
+    canonical_dsh_sessions = dsh_session_store.records(version)
+    dsh_session_files = (
+        _inventory(dsh_sessions_root) if dsh_sessions_root.is_dir() else {}
+    )
     uri = milvus_uri or str(root / ".milvus" / "episodes.db")
     if "://" not in uri:
         uri = str(Path(uri).expanduser().resolve())
@@ -389,12 +418,58 @@ def freeze_memory_version(
         )
         client.release_collection(collection_name=collection)
         row_count = client.get_collection_stats(collection_name=collection)["row_count"]
+        dsh_state = None
+        if dsh_sessions_root.is_dir():
+            dsh_collection = dsh_session_collection_name(version)
+            if not client.has_collection(collection_name=dsh_collection):
+                raise ValueError(f"Milvus collection does not exist: {dsh_collection}")
+            dsh_properties = (
+                client.describe_collection(collection_name=dsh_collection).get(
+                    "properties"
+                )
+                or {}
+            )
+            if dsh_properties.get("embedding_model") != model:
+                raise ValueError("DSH session and collection embedding models differ")
+            for session in canonical_dsh_sessions:
+                if session.embedding_model != model:
+                    raise ValueError("DSH session and episode embedding models differ")
+            client.flush(collection_name=dsh_collection)
+            dsh_rows = _milvus_rows(
+                client, dsh_collection, robot, key_field="session_key"
+            )
+            _verify_dsh_session_rows(dsh_rows, canonical_dsh_sessions)
+            dsh_row_digest = _row_digest(dsh_rows)
+            client.alter_collection_properties(
+                collection_name=dsh_collection,
+                properties={"frozen": "true", "frozen_at": frozen_at},
+            )
+            client.release_collection(collection_name=dsh_collection)
+            dsh_row_count = client.get_collection_stats(
+                collection_name=dsh_collection
+            )["row_count"]
+            dsh_state = {
+                "dsh_sessions_collection": dsh_collection,
+                "dsh_sessions_root": str(dsh_sessions_root),
+                "dsh_sessions_sha256": dsh_session_files,
+                "dsh_sessions_row_count": dsh_row_count,
+                "dsh_sessions_rows_sha256": dsh_row_digest,
+            }
     finally:
         client.close()
     # Persist backend policy before removing write bits or publishing the receipt.
-    freeze_mounts(root, version, corpus, episodes, frozen_at)
+    freeze_mounts(
+        root,
+        version,
+        corpus,
+        episodes,
+        frozen_at,
+        dsh_sessions_dir=dsh_sessions_root if dsh_state is not None else None,
+    )
     _readonly(corpus, corpus=True)
     _readonly(episodes)
+    if dsh_state is not None:
+        _readonly(dsh_sessions_root)
     for relative in frames:
         frame = root / relative
         frame.chmod(stat.S_IMODE(frame.stat().st_mode) & ~0o222)
@@ -414,6 +489,7 @@ def freeze_memory_version(
         "corpus_sha256": files,
         "episodes_sha256": episode_files,
         "frames_sha256": frames,
+        **(dsh_state or {}),
     }
     _atomic_json(manifest_path, manifest)
     return manifest_path
@@ -453,6 +529,17 @@ def check_freeze(
         episodes = _inside(root, manifest["episodes_root"])
         if episodes != root / "_internal" / "agfs" / "episodes" / version:
             raise ValueError("manifest episode path mismatch")
+        dsh_sessions = None
+        if "dsh_sessions_root" in manifest:
+            dsh_sessions = _inside(root, manifest["dsh_sessions_root"])
+            if dsh_sessions != (
+                root / "_internal" / "agfs" / "dsh-sessions" / version
+            ):
+                raise ValueError("manifest DSH session path mismatch")
+            if manifest["dsh_sessions_collection"] != dsh_session_collection_name(
+                version
+            ):
+                raise ValueError("manifest DSH session collection name mismatch")
         errors = []
         for directory, field, is_corpus in (
             (corpus, "corpus_sha256", True),
@@ -464,6 +551,13 @@ def check_freeze(
             for path in _snapshot_paths(directory, corpus=is_corpus):
                 if path.stat().st_mode & 0o222:
                     errors.append(f"snapshot path is writable: {path}")
+        if dsh_sessions is not None:
+            actual = _inventory(dsh_sessions)
+            if actual != manifest["dsh_sessions_sha256"]:
+                errors.append("dsh_sessions_sha256: snapshot content differs")
+            for path in _snapshot_paths(dsh_sessions):
+                if path.stat().st_mode & 0o222:
+                    errors.append(f"DSH session snapshot path is writable: {path}")
         for relative, digest in manifest["frames_sha256"].items():
             frame = _inside(root, root / relative)
             if (
@@ -493,6 +587,11 @@ def check_freeze(
             "corpus_root": str(corpus),
             "episodes_dir": str(episodes),
             "frozen_at": frozen_at,
+            **(
+                {"dsh_sessions_dir": str(dsh_sessions)}
+                if dsh_sessions is not None
+                else {}
+            ),
         }
         if entry != expected:
             errors.append("AGFS readonly configuration differs from manifest")
@@ -531,6 +630,43 @@ def check_freeze(
                 ):
                     errors.append("Milvus row content differs from manifest")
                 client.release_collection(collection_name=collection)
+            if dsh_sessions is not None:
+                dsh_collection = dsh_session_collection_name(version)
+                if not client.has_collection(collection_name=dsh_collection):
+                    errors.append(
+                        f"Milvus collection does not exist: {dsh_collection}"
+                    )
+                else:
+                    properties = (
+                        client.describe_collection(collection_name=dsh_collection).get(
+                            "properties"
+                        )
+                        or {}
+                    )
+                    if (
+                        str(properties.get("frozen")).lower() != "true"
+                        or properties.get("frozen_at") != frozen_at
+                    ):
+                        errors.append("DSH session Milvus frozen properties differ")
+                    if properties.get("embedding_model") != manifest["embedding_model"]:
+                        errors.append("DSH session Milvus embedding model differs")
+                    if (
+                        client.get_collection_stats(collection_name=dsh_collection)[
+                            "row_count"
+                        ]
+                        != manifest["dsh_sessions_row_count"]
+                    ):
+                        errors.append("DSH session Milvus row count differs")
+                    if (
+                        _row_digest(
+                            _milvus_rows(
+                                client, dsh_collection, robot, key_field="session_key"
+                            )
+                        )
+                        != manifest["dsh_sessions_rows_sha256"]
+                    ):
+                        errors.append("DSH session Milvus row content differs")
+                    client.release_collection(collection_name=dsh_collection)
         finally:
             client.close()
         return list(dict.fromkeys(errors))

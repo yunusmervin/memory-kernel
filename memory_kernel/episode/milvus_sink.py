@@ -255,11 +255,7 @@ class MilvusEpisodeSink:
         memory_version: str,
     ) -> int:
         version_dir = Path(episodes_dir) / memory_version
-        paths = sorted(version_dir.glob("*.json"))
-        if not version_dir.is_dir():
-            raise FileNotFoundError(
-                f"episode version directory not found: {version_dir}"
-            )
+        paths = sorted(version_dir.glob("*.json")) if version_dir.is_dir() else []
         episodes: list[tuple[Episode, str]] = []
         for path in paths:
             episode = Episode.model_validate_json(path.read_bytes())

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoryplatform.local/contracts/episode.schema.json",
+  "title": "MemoryPlatform Episode",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "episode_id",
+    "cell_tag",
+    "robot",
+    "suite",
+    "regime",
+    "task_id",
+    "seed",
+    "task_language",
+    "outcome",
+    "confidence",
+    "memory_ids",
+    "memory_version",
+    "embedding_model",
+    "created_at",
+    "stats",
+    "assets"
+  ],
+  "properties": {
+    "episode_id": {"type": "string", "minLength": 1, "pattern": "^[^/\\\\]+$"},
+    "cell_tag": {"type": "string", "minLength": 1},
+    "robot": {"type": "string", "minLength": 1},
+    "suite": {"type": "string", "minLength": 1},
+    "regime": {"type": "string", "minLength": 1},
+    "task_id": {"type": "integer", "minimum": 0},
+    "seed": {"type": "integer", "minimum": 0},
+    "task_language": {"type": "string", "minLength": 1},
+    "outcome": {"enum": ["success", "failure", "aborted"]},
+    "confidence": {"enum": ["single-shot", "probable", "verified"]},
+    "memory_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "memory_version": {"type": "string", "minLength": 1},
+    "embedding_model": {"type": "string", "minLength": 1},
+    "created_at": {"type": "string", "format": "date-time"},
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["elapsed_s", "tool_calls", "output_tokens"],
+      "properties": {
+        "elapsed_s": {"type": "number", "minimum": 0},
+        "tool_calls": {"type": "integer", "minimum": 0},
+        "output_tokens": {"type": "integer", "minimum": 0}
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first_frame"],
+      "properties": {
+        "first_frame": {"$ref": "#/$defs/frame_uri"},
+        "success_frame": {
+          "anyOf": [{"$ref": "#/$defs/frame_uri"}, {"type": "null"}]
+        },
+        "failure_frames": {"type": "array", "items": {"$ref": "#/$defs/frame_uri"}},
+        "seg_overlays": {"type": "array", "items": {"$ref": "#/$defs/frame_uri"}}
+      }
+    }
+  },
+  "$defs": {
+    "frame_uri": {"type": "string", "pattern": "^agfs://frames/sha256/"}
+  }
+}

@@ -28,7 +28,13 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 UTC = timezone.utc
-WRITE_TOOLS = {"record_episode", "merge_memory", "rebuild_index", "freeze_version"}
+WRITE_TOOLS = {
+    "record_episode",
+    "record_dsh_session",
+    "merge_memory",
+    "rebuild_index",
+    "freeze_version",
+}
 
 
 def _payload(result: Any) -> dict[str, Any]:

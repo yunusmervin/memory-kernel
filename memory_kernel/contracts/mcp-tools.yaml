@@ -1,0 +1,54 @@
+contract_version: 0.2.0
+transport: streamable-http
+endpoint: /mcp
+
+tools:
+  memory_list_dir:
+    access: reader
+    read_only: true
+  memory_read_text_file:
+    access: reader
+    read_only: true
+    required: [path]
+  memory_grep:
+    access: reader
+    read_only: true
+    required: [pattern]
+  search_episodes:
+    access: reader
+    read_only: true
+    any_of: [[query_text, current_frame]]
+  search_dsh_sessions:
+    access: reader
+    read_only: true
+    required: [query_text]
+    optional: [session_id, top_k]
+  read_dsh_session:
+    access: reader
+    read_only: true
+    required: [session_id, turn]
+  recall_preferences:
+    access: reader
+    read_only: true
+    required: [topic]
+  get_freeze_status:
+    access: reader
+    read_only: true
+  record_episode:
+    access: admin
+    read_only: false
+    any_of: [[episode, run_state_dir]]
+  record_dsh_session:
+    access: admin
+    read_only: false
+    required: [session]
+  merge_memory:
+    access: admin
+    read_only: false
+    required: [cell_tag, run_state_dir, solved]
+  rebuild_index:
+    access: admin
+    read_only: false
+  freeze_version:
+    access: admin
+    read_only: false

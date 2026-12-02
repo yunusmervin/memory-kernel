@@ -71,17 +71,26 @@ def _read_file_uri(uri: str) -> bytes:
     return path.read_bytes()
 
 
-def _read_agfs_uri(uri: str, endpoint: str | None) -> bytes:
+def _read_agfs_uri(
+    uri: str, endpoint: str | None, localfs_root: Path | None
+) -> bytes:
     parsed = urllib.parse.urlsplit(uri)
     if parsed.scheme != "agfs" or not parsed.netloc or not parsed.path:
         raise ValueError(f"invalid AGFS image URI: {uri!r}")
     if parsed.query or parsed.fragment:
         raise ValueError("AGFS image URI must not contain a query or fragment")
+    path = urllib.parse.unquote(parsed.path)
+    if localfs_root is not None:
+        root = localfs_root.resolve()
+        candidate = (root / f"{parsed.netloc}{path}").resolve()
+        if not candidate.is_relative_to(root):
+            raise ValueError(f"AGFS image URI escapes LocalFS root: {uri!r}")
+        return candidate.read_bytes()
     if not endpoint:
         raise ValueError(
-            "reading agfs:// image URIs requires --agfs-endpoint or AGFS_ENDPOINT"
+            "reading agfs:// image URIs requires --agfs-endpoint, AGFS_ENDPOINT, "
+            "or --localfs-root"
         )
-    path = urllib.parse.unquote(parsed.path)
     query = urllib.parse.urlencode({"path": f"/{parsed.netloc}{path}"})
     url = f"{endpoint.rstrip('/')}/api/v1/files?{query}"
     request = urllib.request.Request(url, method="GET")
@@ -92,7 +101,12 @@ def _read_agfs_uri(uri: str, endpoint: str | None) -> bytes:
         raise RuntimeError(f"failed to read AGFS image {uri!r}: {exc}") from exc
 
 
-def read_image_uri(uri: str, *, agfs_endpoint: str | None = None) -> bytes:
+def read_image_uri(
+    uri: str,
+    *,
+    agfs_endpoint: str | None = None,
+    localfs_root: str | Path | None = None,
+) -> bytes:
     """Read an image from a ``file://`` or ``agfs://`` URI."""
     if not isinstance(uri, str):
         raise ValueError("image URI must be a string")
@@ -100,7 +114,8 @@ def read_image_uri(uri: str, *, agfs_endpoint: str | None = None) -> bytes:
     if scheme == "file":
         return _read_file_uri(uri)
     if scheme == "agfs":
-        return _read_agfs_uri(uri, agfs_endpoint)
+        root = Path(localfs_root) if localfs_root is not None else None
+        return _read_agfs_uri(uri, agfs_endpoint, root)
     raise ValueError(f"unsupported image URI scheme {scheme!r}; expected file or agfs")
 
 
@@ -187,10 +202,12 @@ class EmbeddingFacade(RpcFacade):
         model_path: str | None = None,
         mock: bool = False,
         agfs_endpoint: str | None = None,
+        localfs_root: str | Path | None = None,
     ) -> None:
         super().__init__()
         self._mock = mock
         self._agfs_endpoint = agfs_endpoint
+        self._localfs_root = Path(localfs_root) if localfs_root is not None else None
         self._model = None
         self._lock = threading.Lock()
         if mock:
@@ -255,7 +272,12 @@ class EmbeddingFacade(RpcFacade):
         """Encode text and images into the shared 1536-dimensional space."""
         text, image_uris = _validate_input(text, image_uris)
         images = [
-            read_image_uri(uri, agfs_endpoint=self._agfs_endpoint) for uri in image_uris
+            read_image_uri(
+                uri,
+                agfs_endpoint=self._agfs_endpoint,
+                localfs_root=self._localfs_root,
+            )
+            for uri in image_uris
         ]
         if not images and not text:
             raise ValueError("encode requires non-empty text or image content")
@@ -303,6 +325,12 @@ def _build_argparser() -> argparse.ArgumentParser:
         default=os.environ.get("AGFS_ENDPOINT"),
         help="AGFS HTTP endpoint used to read agfs:// image URIs.",
     )
+    parser.add_argument(
+        "--localfs-root",
+        type=Path,
+        default=os.environ.get("MEMORY_LOCALFS_ROOT"),
+        help="Local directory containing frames/ for agfs:// image URIs.",
+    )
     parser.add_argument("--parent-watch", action="store_true")
     return parser
 
@@ -316,6 +344,7 @@ def main() -> None:
         model_path=args.embedding_model_path,
         mock=args.mock,
         agfs_endpoint=args.agfs_endpoint,
+        localfs_root=args.localfs_root,
     )
     facade.serve(
         transport="http",

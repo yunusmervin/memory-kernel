@@ -1,0 +1,21 @@
+FROM python:3.11-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git curl \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/memory-kernel
+COPY pyproject.toml constraints.txt ./
+COPY memory_kernel ./memory_kernel
+RUN --mount=type=cache,target=/opt/pytorch-cache \
+    curl -fL -C - --retry 10 --retry-all-errors --retry-delay 3 \
+    --speed-limit 1024 --speed-time 120 \
+    https://download.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl \
+    -o /opt/pytorch-cache/torch-2.15.0+cpu-cp311-cp311-manylinux_2_28_x86_64.whl \
+    && pip install /opt/pytorch-cache/torch-2.15.0+cpu-cp311-cp311-manylinux_2_28_x86_64.whl
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --default-timeout=300 --retries=10 \
+    torchvision==0.29.2+cpu --index-url https://download.pytorch.org/whl/cpu
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --default-timeout=300 --retries=10 -c constraints.txt ".[embedding]" socksio
+
+CMD ["memory-embedding-server", "--host", "0.0.0.0", "--port", "8001"]

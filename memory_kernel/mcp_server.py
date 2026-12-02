@@ -44,10 +44,18 @@ READ_TOOLS = {
     "memory_read_text_file",
     "memory_grep",
     "search_episodes",
+    "search_dsh_sessions",
+    "read_dsh_session",
     "recall_preferences",
     "get_freeze_status",
 }
-WRITE_TOOLS = {"record_episode", "merge_memory", "rebuild_index", "freeze_version"}
+WRITE_TOOLS = {
+    "record_episode",
+    "record_dsh_session",
+    "merge_memory",
+    "rebuild_index",
+    "freeze_version",
+}
 READ_ONLY = ToolAnnotations(readOnlyHint=True)
 ADMIN_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
 
@@ -97,10 +105,14 @@ def read_only_from_env() -> bool:
     }
 
 
-def validate_bind_host(host: str, tokens: dict[str, str]) -> None:
-    """Fail closed rather than exposing an unauthenticated non-loopback listener."""
+def validate_bind_host(
+    host: str, tokens: dict[str, str], *, profile: str = "full"
+) -> None:
+    """Fail closed rather than exposing an unauthenticated or remote edge listener."""
     if not tokens and host != "127.0.0.1":
         raise ValueError("without MEMORY_MCP_TOKENS, --host must be 127.0.0.1")
+    if profile == "edge" and host != "127.0.0.1":
+        raise ValueError("edge profile requires --host 127.0.0.1 for loopback MCP")
 
 
 def _admin_error() -> dict[str, str] | None:
@@ -120,7 +132,7 @@ def create_mcp_server(
 ) -> FastMCP:
     """Register the exact §5.9 tool surface and delegate every operation."""
     tokens = tokens or {}
-    validate_bind_host(host, tokens)
+    validate_bind_host(host, tokens, profile=service.config.profile)
     auth = None
     verifier = None
     if tokens:
@@ -187,6 +199,22 @@ def create_mcp_server(
             top_k=top_k,
         )
 
+    @mcp.tool(name="search_dsh_sessions", annotations=READ_ONLY)
+    def search_dsh_sessions(
+        query_text: str,
+        session_id: str | None = None,
+        top_k: Annotated[int, Field(strict=True, ge=1, le=100)] = 5,
+    ) -> dict[str, Any]:
+        """Return DSH session summaries and URIs, never the full payload."""
+        return service.search_dsh_sessions(
+            query_text=query_text, session_id=session_id, top_k=top_k
+        )
+
+    @mcp.tool(name="read_dsh_session", annotations=READ_ONLY)
+    def read_dsh_session(session_id: str, turn: int) -> dict[str, Any]:
+        """Read one canonical DSH session JSON by session ID and turn."""
+        return service.read_dsh_session(session_id=session_id, turn=turn)
+
     @mcp.tool(name="recall_preferences", annotations=READ_ONLY)
     def recall_preferences(
         topic: str,
@@ -236,6 +264,15 @@ def create_mcp_server(
                 created_at=created_at,
             )
 
+        @mcp.tool(name="record_dsh_session", annotations=ADMIN_WRITE)
+        def record_dsh_session(session: dict[str, Any]) -> dict[str, Any]:
+            """Record one canonical DSH session JSON and its derived vector."""
+            if read_only:
+                return {"error": "read_only_mode"}
+            if error := _admin_error():
+                return error
+            return service.record_dsh_session(session)
+
         @mcp.tool(name="merge_memory", annotations=ADMIN_WRITE)
         def merge_memory(
             cell_tag: str, run_state_dir: str, solved: bool
@@ -251,7 +288,7 @@ def create_mcp_server(
 
         @mcp.tool(name="rebuild_index", annotations=ADMIN_WRITE)
         def rebuild_index() -> dict[str, Any]:
-            """Rebuild MEMORY.md and the selected derived episode collection."""
+            """Rebuild canonical indexes and both derived session collections."""
             if read_only:
                 return {"error": "read_only_mode"}
             if error := _admin_error():
@@ -276,7 +313,11 @@ def create_mcp_server(
 
 def _build_argparser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Memory Kernel MCP server")
-    parser.add_argument("--profile", choices=("full",), default="full")
+    parser.add_argument(
+        "--profile",
+        choices=("full", "edge"),
+        default=os.environ.get("MEMORY_PROFILE", "full"),
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--stdio", action="store_true", help="Use local stdio transport")
@@ -286,7 +327,10 @@ def _build_argparser() -> argparse.ArgumentParser:
         default=Path(os.environ.get("MEMORY_MCP_MEMORY_DIR", "memory")),
     )
     parser.add_argument(
-        "--robot", default=os.environ.get("MEMORY_MCP_ROBOT", "libero")
+        "--robot",
+        default=os.environ.get(
+            "MEMORY_MCP_ROBOT", os.environ.get("RPENT_ROBOT", "libero")
+        ),
     )
     parser.add_argument(
         "--memory-version",
@@ -325,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         tokens = parse_token_config(os.environ.get("MEMORY_MCP_TOKENS"))
         if not args.stdio:
-            validate_bind_host(args.host, tokens)
+            validate_bind_host(args.host, tokens, profile=args.profile)
         if not 0 <= args.port <= 65535:
             raise ValueError("--port must be between 0 and 65535")
         read_only = read_only_from_env() or not tokens
@@ -341,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id=args.run_id,
             agfs_endpoint=args.agfs_endpoint,
             read_only=read_only,
+            profile=args.profile,
         )
         service = MemoryKernelService.from_config(config)
     except (ValueError, StartupCheckError) as exc:

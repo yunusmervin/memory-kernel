@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memoryplatform.local/contracts/dsh-session.schema.json",
+  "title": "MemoryPlatform DSH Session",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "session_id",
+    "turn",
+    "robot",
+    "memory_version",
+    "embedding_model",
+    "created_at",
+    "summary",
+    "payload"
+  ],
+  "properties": {
+    "session_id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^/\\\\]+$"},
+    "turn": {"type": "integer", "minimum": 0},
+    "robot": {"type": "string", "minLength": 1, "maxLength": 64},
+    "memory_version": {"type": "string", "minLength": 1},
+    "embedding_model": {"type": "string", "minLength": 1},
+    "created_at": {"type": "string", "format": "date-time"},
+    "summary": {"type": "string", "minLength": 1},
+    "payload": {"type": "object"},
+    "memory_ids": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}

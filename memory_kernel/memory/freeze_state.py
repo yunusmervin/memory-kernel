@@ -92,6 +92,14 @@ def read_freeze_config(root: str | Path) -> dict[str, Any]:
             raise ValueError(
                 f"episode directory does not match frozen version {version!r}"
             )
+        if "dsh_sessions_dir" in entry:
+            if not isinstance(entry["dsh_sessions_dir"], str):
+                raise ValueError(f"invalid DSH session freeze path: {version!r}")
+            _within_root(root, entry["dsh_sessions_dir"])
+            if Path(entry["dsh_sessions_dir"]).name != version:
+                raise ValueError(
+                    f"DSH session directory does not match frozen version {version!r}"
+                )
         _validate_timestamp(entry.get("frozen_at"), version)
     return config
 
@@ -102,6 +110,8 @@ def freeze_mounts(
     corpus_root: str | Path,
     episodes_dir: str | Path,
     frozen_at: str,
+    *,
+    dsh_sessions_dir: str | Path | None = None,
 ) -> None:
     """Persist readonly corpus and episode mounts without editing corpus prose."""
     root = Path(root).resolve()
@@ -111,11 +121,23 @@ def freeze_mounts(
     episodes = _within_root(root, episodes_dir)
     if episodes.name != version:
         raise ValueError("episodes_dir must be the version directory")
+    dsh_sessions = (
+        _within_root(root, dsh_sessions_dir)
+        if dsh_sessions_dir is not None
+        else None
+    )
+    if dsh_sessions is not None and dsh_sessions.name != version:
+        raise ValueError("dsh_sessions_dir must be the version directory")
     config = read_freeze_config(root)
     entry = {
         "corpus_root": str(corpus),
         "episodes_dir": str(episodes),
         "frozen_at": frozen_at,
+        **(
+            {"dsh_sessions_dir": str(dsh_sessions)}
+            if dsh_sessions is not None
+            else {}
+        ),
     }
     previous = config["versions"].get(version)
     if previous is not None and previous != entry:
