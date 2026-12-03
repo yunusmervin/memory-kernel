@@ -71,6 +71,9 @@ class Episode(EpisodeModel):
     memory_ids: list[str] = Field(default_factory=list)
     memory_version: str = Field(min_length=1)
     embedding_model: str = Field(min_length=1)
+    fleet_id: str | None = None
+    embodiment_id: str | None = None
+    source_robot: str | None = None
     created_at: datetime
     stats: EpisodeStats
     assets: EpisodeAssets

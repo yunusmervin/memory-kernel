@@ -117,6 +117,20 @@ def filter_snapshot(
         for record in manifest["index_records"]
         if record.get("episode_id") in episode_ids
     ]
+    if "fleet_records" in manifest:
+        fleet_records = [
+            record
+            for record in manifest["fleet_records"]
+            if record["task_family"] in task_families
+        ]
+        filtered_manifest["fleet_records"] = fleet_records
+        selected[f"_internal/fleet/{memory_version}/records.json"] = json.dumps(
+            fleet_records
+        ).encode("utf-8")
+        filtered_manifest["files"] = {
+            name: hashlib.sha256(content).hexdigest()
+            for name, content in selected.items()
+        }
     filtered_manifest["hot_window"] = {
         "days": days,
         "cutoff": cutoff.isoformat(),

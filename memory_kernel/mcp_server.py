@@ -22,7 +22,7 @@ import logging
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
@@ -52,6 +52,9 @@ READ_TOOLS = {
 WRITE_TOOLS = {
     "record_episode",
     "ingest_episode",
+    "promote_fleet",
+    "demote_fleet",
+    "freeze_fleet",
     "record_dsh_session",
     "merge_memory",
     "rebuild_index",
@@ -188,6 +191,7 @@ def create_mcp_server(
         suite: str | None = None,
         regime: str | None = None,
         outcome: str | None = None,
+        scope: Literal["local", "robot", "fleet"] = "robot",
         top_k: Annotated[int, Field(strict=True, ge=1, le=100)] = 5,
     ) -> dict[str, Any]:
         """Return episode summaries, asset URIs and linked memory IDs, never images."""
@@ -197,6 +201,7 @@ def create_mcp_server(
             suite=suite,
             regime=regime,
             outcome=outcome,
+            scope=scope,
             top_k=top_k,
         )
 
@@ -273,6 +278,36 @@ def create_mcp_server(
             if error := _admin_error():
                 return error
             return service.ingest_episode(episode=episode)
+
+        @mcp.tool(name="promote_fleet", annotations=ADMIN_WRITE)
+        def promote_fleet(
+            task_family: str,
+            threshold: Annotated[float, Field(ge=0, le=1)] = 0.95,
+        ) -> dict[str, Any]:
+            """Promote independently reproduced compatible robot experience."""
+            if read_only:
+                return {"error": "read_only_mode"}
+            if error := _admin_error():
+                return error
+            return service.promote_fleet(task_family, threshold=threshold)
+
+        @mcp.tool(name="demote_fleet", annotations=ADMIN_WRITE)
+        def demote_fleet(experience_id: str) -> dict[str, Any]:
+            """Remove one fleet record and append its audit event."""
+            if read_only:
+                return {"error": "read_only_mode"}
+            if error := _admin_error():
+                return error
+            return service.demote_fleet(experience_id)
+
+        @mcp.tool(name="freeze_fleet", annotations=ADMIN_WRITE)
+        def freeze_fleet() -> dict[str, Any]:
+            """Freeze every robot partition and the fleet collection together."""
+            if read_only:
+                return {"error": "read_only_mode"}
+            if error := _admin_error():
+                return error
+            return service.freeze_fleet()
 
         @mcp.tool(name="record_dsh_session", annotations=ADMIN_WRITE)
         def record_dsh_session(session: dict[str, Any]) -> dict[str, Any]:
@@ -367,6 +402,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--run-id", default=os.environ.get("MEMORY_MCP_RUN_ID", "memory_mcp")
     )
+    parser.add_argument("--fleet-id", default=os.environ.get("MEMORY_FLEET_ID"))
     parser.add_argument(
         "--agfs-endpoint", default=os.environ.get("AGFS_ENDPOINT")
     )
@@ -396,6 +432,7 @@ def main(argv: list[str] | None = None) -> int:
             agfs_endpoint=args.agfs_endpoint,
             read_only=read_only,
             profile=args.profile,
+            fleet_id=args.fleet_id,
         )
         service = MemoryKernelService.from_config(config)
     except (ValueError, StartupCheckError) as exc:

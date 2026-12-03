@@ -18,6 +18,7 @@ tools:
     access: reader
     read_only: true
     any_of: [[query_text, current_frame]]
+    optional: [scope]
   search_dsh_sessions:
     access: reader
     read_only: true
@@ -42,6 +43,17 @@ tools:
     access: admin
     read_only: false
     required: [episode]
+  promote_fleet:
+    access: admin
+    read_only: false
+    required: [task_family]
+  demote_fleet:
+    access: admin
+    read_only: false
+    required: [experience_id]
+  freeze_fleet:
+    access: admin
+    read_only: false
   record_dsh_session:
     access: admin
     read_only: false

@@ -45,6 +45,7 @@ from memory_kernel.episode.model import Episode
 from memory_kernel.episode.outbox import append_episode_outbox
 from memory_kernel.episode.search_tool import EpisodeSearchTool
 from memory_kernel.episode.writer import EpisodeWriter
+from memory_kernel.fleet_freeze import freeze_fleet_version
 from memory_kernel.memory.agfs_backend import AGFSBackend
 from memory_kernel.memory.freeze import check_freeze, freeze_memory_version, robot_root
 from memory_kernel.memory.freeze_state import (
@@ -52,6 +53,7 @@ from memory_kernel.memory.freeze_state import (
     read_freeze_config,
 )
 from memory_kernel.memory.manager import FileSystemBackend
+from memory_kernel.promotion import FleetManager
 from memory_kernel.session_memory.recall import PreferenceRecallTools
 from memory_kernel.session_memory.service import (
     DEFAULT_OPERATOR_ID,
@@ -86,6 +88,7 @@ class MemoryKernelConfig:
     agfs_endpoint: str | None = None
     read_only: bool = False
     profile: Literal["full", "edge"] = "full"
+    fleet_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.profile not in {"full", "edge"}:
@@ -355,7 +358,63 @@ class MemoryKernelService:
             result["fallback"] = "memory_grep"
         return result
 
+    def _search_fleet(self, **kwargs: Any) -> dict[str, Any]:
+        if self.config.fleet_id is None:
+            return {"error": "fleet_not_configured", "scope": "fleet"}
+        query_text = kwargs.get("query_text")
+        if not query_text:
+            raise ValueError("fleet search requires query_text")
+        if self.embedding_client is None:
+            return self._edge_search_result(
+                {
+                    "error": "fleet_search_unavailable",
+                    "detail": "embedding service is not configured",
+                }
+            )
+        if self.config.profile == "edge":
+            path = (
+                self.config.memory_root
+                / "_internal"
+                / "fleet"
+                / self.config.memory_version
+                / "records.json"
+            )
+            if not path.is_file():
+                return {"episodes": [], "scope": "fleet"}
+            records = json.loads(path.read_text(encoding="utf-8"))
+            outcome = kwargs.get("outcome")
+            if outcome is not None:
+                records = [record for record in records if record["outcome"] == outcome]
+            vector = self._search._query_vector(query_text, kwargs.get("current_frame"))
+            for record in records:
+                record["score"] = FleetManager._similarity(vector, record.pop("vector"))
+            records.sort(key=lambda record: record["score"], reverse=True)
+            return {"episodes": records[: kwargs.get("top_k", 5)], "scope": "fleet"}
+        manager = FleetManager(
+            self.config.memory_dir,
+            memory_version=self.config.memory_version,
+            fleet_id=self.config.fleet_id,
+            embedding_client=self.embedding_client,
+        )
+        try:
+            return {
+                "episodes": manager.search(
+                    query_text, top_k=kwargs.get("top_k", 5)
+                ),
+                "scope": "fleet",
+            }
+        finally:
+            manager.close()
+
     def search_episodes(self, **kwargs: Any) -> dict[str, Any]:
+        scope = kwargs.pop("scope", "robot")
+        if scope == "fleet":
+            return self._edge_search_result(self._search_fleet(**kwargs))
+        if scope == "local":
+            if self.config.profile != "edge":
+                return {"error": "local_scope_requires_edge", "scope": "local"}
+        elif scope != "robot":
+            raise ValueError(f"invalid episode search scope: {scope!r}")
         try:
             self.milvus_client.load_collection(
                 collection_name=episode_collection_name(self.config.memory_version)
@@ -523,6 +582,46 @@ class MemoryKernelService:
             raise RuntimeError("episode ingest is available only in the full profile")
         with ingest_lock(self.config.robot):
             return self.record_episode(episode=episode)
+
+    def _fleet_manager(self) -> FleetManager:
+        if self.config.profile != "full":
+            raise RuntimeError("fleet promotion is available only in the full profile")
+        if self.config.fleet_id is None:
+            raise RuntimeError("fleet_id is not configured")
+        if self.embedding_client is None:
+            raise RuntimeError("fleet promotion requires embedding")
+        return FleetManager(
+            self.config.memory_dir,
+            memory_version=self.config.memory_version,
+            fleet_id=self.config.fleet_id,
+            embedding_client=self.embedding_client,
+        )
+
+    def promote_fleet(self, task_family: str, threshold: float = 0.95) -> dict[str, Any]:
+        manager = self._fleet_manager()
+        try:
+            return manager.promote(task_family, threshold=threshold)
+        finally:
+            manager.close()
+
+    def demote_fleet(self, experience_id: str) -> dict[str, Any]:
+        manager = self._fleet_manager()
+        try:
+            return manager.demote(experience_id)
+        finally:
+            manager.close()
+
+    def freeze_fleet(self) -> dict[str, Any]:
+        if self.config.profile != "full":
+            raise RuntimeError("fleet freeze is available only in the full profile")
+        if self.config.fleet_id is None:
+            raise RuntimeError("fleet_id is not configured")
+        path = freeze_fleet_version(
+            self.config.memory_dir,
+            memory_version=self.config.memory_version,
+            fleet_id=self.config.fleet_id,
+        )
+        return {"manifest_path": str(path)}
 
     def merge_memory(
         self, *, cell_tag: str, run_state_dir: str, solved: bool

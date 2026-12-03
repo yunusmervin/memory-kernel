@@ -36,6 +36,9 @@
     "memory_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
     "memory_version": {"type": "string", "minLength": 1},
     "embedding_model": {"type": "string", "minLength": 1},
+    "fleet_id": {"type": ["string", "null"]},
+    "embodiment_id": {"type": ["string", "null"]},
+    "source_robot": {"type": ["string", "null"]},
     "created_at": {"type": "string", "format": "date-time"},
     "stats": {
       "type": "object",

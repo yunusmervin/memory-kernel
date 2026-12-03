@@ -72,6 +72,7 @@ def publish_snapshot(
     memory_version: str,
     output: Path,
     milvus_uri: str | None = None,
+    fleet_records: list[dict[str, Any]] | None = None,
 ) -> Path:
     memory_root = memory_root.resolve()
     robot = memory_root.name
@@ -92,6 +93,10 @@ def publish_snapshot(
             records = []
     finally:
         client.close()
+    if fleet_records is not None:
+        files[f"_internal/fleet/{memory_version}/records.json"] = json.dumps(
+            fleet_records
+        ).encode("utf-8")
     manifest = {
         "schema_version": 1,
         "robot": robot,
@@ -100,6 +105,7 @@ def publish_snapshot(
         "collection": episode_collection_name(memory_version),
         "files": {name: _sha256(content) for name, content in files.items()},
         "index_records": records,
+        **({"fleet_records": fleet_records} if fleet_records is not None else {}),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(
@@ -168,6 +174,16 @@ def _extract_and_verify(
             target = destination / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
+    if "fleet_records" in manifest:
+        path = (
+            destination
+            / "_internal"
+            / "fleet"
+            / manifest["memory_version"]
+            / "records.json"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(manifest["fleet_records"]), encoding="utf-8")
     actual = {
         path.relative_to(destination).as_posix()
         for path in destination.rglob("*")
