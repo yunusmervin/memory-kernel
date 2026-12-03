@@ -17,6 +17,7 @@ for relative in (
     "_internal/agfs/frames",
     "_internal/agfs/episodes",
     "_internal/agfs/dsh-sessions",
+    "_internal/agfs/lake",
 ):
     (root / relative).mkdir(parents=True, exist_ok=True)
 marker = root / "global/deployment.md"
