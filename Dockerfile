@@ -6,6 +6,7 @@ RUN apt-get update \
 WORKDIR /opt/memory-kernel
 COPY pyproject.toml ./
 COPY memory_kernel ./memory_kernel
-RUN pip install --no-cache-dir --default-timeout=300 --retries=10 .
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --default-timeout=300 --retries=10 .
 
 CMD ["memory-mcp-server", "--host", "0.0.0.0", "--port", "8765"]
