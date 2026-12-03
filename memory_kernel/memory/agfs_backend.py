@@ -311,6 +311,10 @@ class AGFSBackend(FileSystemBackend):
             raise PermissionError("episode destination escapes robot memory root")
         uri = f"agfs://episodes/{memory_version}/{episode_id}.json"
         if destination.exists():
+            if destination.read_bytes() != payload:
+                raise FileExistsError(
+                    f"episode {episode_id!r} already exists with different content"
+                )
             return uri
         destination.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary_name = tempfile.mkstemp(

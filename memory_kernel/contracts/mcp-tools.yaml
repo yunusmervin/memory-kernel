@@ -38,6 +38,10 @@ tools:
     access: admin
     read_only: false
     any_of: [[episode, run_state_dir]]
+  ingest_episode:
+    access: admin
+    read_only: false
+    required: [episode]
   record_dsh_session:
     access: admin
     read_only: false

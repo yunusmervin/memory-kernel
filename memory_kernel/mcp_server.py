@@ -51,6 +51,7 @@ READ_TOOLS = {
 }
 WRITE_TOOLS = {
     "record_episode",
+    "ingest_episode",
     "record_dsh_session",
     "merge_memory",
     "rebuild_index",
@@ -263,6 +264,15 @@ def create_mcp_server(
                 environment_success=environment_success,
                 created_at=created_at,
             )
+
+        @mcp.tool(name="ingest_episode", annotations=ADMIN_WRITE)
+        def ingest_episode(episode: dict[str, Any]) -> dict[str, Any]:
+            """Ingest one outbox Episode under the current robot's arbitration lock."""
+            if read_only:
+                return {"error": "read_only_mode"}
+            if error := _admin_error():
+                return error
+            return service.ingest_episode(episode=episode)
 
         @mcp.tool(name="record_dsh_session", annotations=ADMIN_WRITE)
         def record_dsh_session(session: dict[str, Any]) -> dict[str, Any]:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -59,6 +60,14 @@ from memory_kernel.session_memory.service import (
 from memory_kernel.tools import ToolResult
 from memory_kernel.tools.common import CommonTools
 from memory_kernel.utils.config import EMBEDDING_MODEL_ID
+
+_INGEST_LOCKS: dict[str, threading.Lock] = {}
+_INGEST_LOCKS_GUARD = threading.Lock()
+
+
+def ingest_lock(robot: str) -> threading.Lock:
+    with _INGEST_LOCKS_GUARD:
+        return _INGEST_LOCKS.setdefault(robot, threading.Lock())
 
 
 @dataclass(frozen=True)
@@ -508,6 +517,12 @@ class MemoryKernelService:
                 episode, uri, embedding_pending=embedding_pending
             )
         return {"episode_uri": uri}
+
+    def ingest_episode(self, episode: dict[str, Any]) -> dict[str, Any]:
+        if self.config.profile != "full":
+            raise RuntimeError("episode ingest is available only in the full profile")
+        with ingest_lock(self.config.robot):
+            return self.record_episode(episode=episode)
 
     def merge_memory(
         self, *, cell_tag: str, run_state_dir: str, solved: bool
