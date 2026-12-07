@@ -13,6 +13,7 @@ dependencies = [
     "huggingface_hub>=0.24",
     "mcp>=1.23.0,<2.0.0",
     "milvus-lite==3.2.2",
+    "modelscope==1.40.3",
     "numpy",
     "pydantic>=2",
     "pydantic-ai-slim==2.53.0",
