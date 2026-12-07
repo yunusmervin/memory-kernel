@@ -77,6 +77,13 @@ def prepare_model(model_dir: Path, support_dir: Path) -> None:
     if missing_support:
         try:
             _download(model_dir, support_only=True, backend=backend)
+            missing_support = [
+                name for name in SUPPORT_FILES if not (model_dir / name).is_file()
+            ]
+            if missing_support:
+                raise FileNotFoundError(
+                    "support-file download did not provide: " + ", ".join(missing_support)
+                )
         except Exception as exc:
             print(
                 f"{backend} support-file download failed; using bundled files: {exc}",
@@ -85,6 +92,10 @@ def prepare_model(model_dir: Path, support_dir: Path) -> None:
             _copy_support_files(support_dir, model_dir)
     if not (model_dir / WEIGHT_NAME).is_file():
         _download(model_dir, support_only=False, backend=backend)
+        if not (model_dir / WEIGHT_NAME).is_file():
+            raise FileNotFoundError(
+                f"{backend} full-model download did not provide: {model_dir / WEIGHT_NAME}"
+            )
 
 
 def main() -> int:

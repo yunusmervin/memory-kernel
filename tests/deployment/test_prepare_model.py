@@ -66,6 +66,11 @@ def test_missing_weight_downloads_full_model(tmp_path: Path, monkeypatch) -> Non
 
     def download(model_dir, *, support_only, backend):
         calls.append((support_only, backend))
+        names = prepare.SUPPORT_FILES if support_only else (prepare.WEIGHT_NAME,)
+        for name in names:
+            path = model_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"model-file")
 
     monkeypatch.setattr(prepare, "_download", download)
     prepare.prepare_model(tmp_path / "model", tmp_path / "support")
@@ -90,6 +95,36 @@ def test_download_failure_falls_back_to_bundled_support(tmp_path: Path, monkeypa
     for name in prepare.SUPPORT_FILES:
         assert (model / name).read_text(encoding="utf-8") == name
     assert (model / "model.safetensors").read_bytes() == b"external-weight"
+
+
+def test_incomplete_support_download_falls_back_to_bundled_support(
+    tmp_path: Path, monkeypatch
+) -> None:
+    support = tmp_path / "support"
+    for name in prepare.SUPPORT_FILES:
+        path = support / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, encoding="utf-8")
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model.safetensors").write_bytes(b"external-weight")
+
+    monkeypatch.setattr(prepare, "_download", lambda *args, **kwargs: None)
+    prepare.prepare_model(model, support)
+    for name in prepare.SUPPORT_FILES:
+        assert (model / name).read_text(encoding="utf-8") == name
+
+
+def test_incomplete_full_download_requires_model_weight(tmp_path: Path, monkeypatch) -> None:
+    support = tmp_path / "support"
+    for name in prepare.SUPPORT_FILES:
+        path = support / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name, encoding="utf-8")
+
+    monkeypatch.setattr(prepare, "_download", lambda *args, **kwargs: None)
+    with pytest.raises(FileNotFoundError, match="full-model download did not provide"):
+        prepare.prepare_model(tmp_path / "model", support)
 
 
 def test_model_dir_must_not_be_a_file(tmp_path: Path) -> None:
